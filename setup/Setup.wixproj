@@ -1,0 +1,9 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputName>ConfigPad-Setup</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <DebugType>none</DebugType>
+    <!-- These checks object to per-user installs, which are intended here (no admin prompt). -->
+    <SuppressIces>ICE38;ICE64;ICE91</SuppressIces>
+  </PropertyGroup>
+</Project>

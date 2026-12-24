@@ -1,0 +1,98 @@
+<Application x:Class="ConfigPad.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" ThemeMode="Light">
+  <Application.Resources>
+    <SolidColorBrush x:Key="Ink" Color="#0E2A2C"/>
+    <SolidColorBrush x:Key="Muted" Color="#4B6668"/>
+    <SolidColorBrush x:Key="Desk" Color="#DCE6E4"/>
+    <SolidColorBrush x:Key="Panel" Color="#F3F7F6"/>
+    <SolidColorBrush x:Key="Rule" Color="#C3D1CF"/>
+    <SolidColorBrush x:Key="ChangedFill" Color="#FFC02E"/>
+    <SolidColorBrush x:Key="Hover" Color="#E3EDEB"/>
+    <SolidColorBrush x:Key="PressedFill" Color="#BFE3DF"/>
+
+    <!-- Flat choice button, used for every "pick one" in the editor. Tag="on" marks the chosen one. -->
+    <Style x:Key="Choice" TargetType="Button">
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="MinWidth" Value="46"/>
+      <Setter Property="Height" Value="34"/>
+      <Setter Property="Padding" Value="10,0"/>
+      <Setter Property="Margin" Value="0,0,6,6"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="White" BorderBrush="{StaticResource Rule}" BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Hover}"/></Trigger>
+              <Trigger Property="Tag" Value="on">
+                <Setter TargetName="b" Property="Background" Value="{StaticResource Ink}"/>
+                <Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Ink}"/>
+                <Setter Property="Foreground" Value="White"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Ink}"/>
+                <Setter TargetName="b" Property="BorderThickness" Value="2"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Power" TargetType="ToggleButton">
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="FontSize" Value="16"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="o" CornerRadius="22" Background="Transparent" BorderBrush="{StaticResource Ink}" BorderThickness="2" Padding="16,0,8,0" Height="44">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock x:Name="t" Text="Remapping is off" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                <Border x:Name="track" Width="46" Height="26" CornerRadius="13" Background="{StaticResource Muted}" VerticalAlignment="Center">
+                  <Ellipse x:Name="knob" Width="20" Height="20" Fill="White" HorizontalAlignment="Left" Margin="3,0"/>
+                </Border>
+              </StackPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="t" Property="Text" Value="Remapping is on"/>
+                <Setter Property="Foreground" Value="White"/>
+                <Setter TargetName="o" Property="Background" Value="{StaticResource Ink}"/>
+                <Setter TargetName="track" Property="Background" Value="{StaticResource ChangedFill}"/>
+                <Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="o" Property="BorderBrush" Value="#2B8C8B"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Row" TargetType="ListBoxItem">
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="Padding" Value="10,0"/>
+      <Setter Property="Height" Value="28"/>
+      <Setter Property="Margin" Value="0,0,12,0"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+            <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="2" CornerRadius="6" Padding="{TemplateBinding Padding}">
+              <ContentPresenter VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Hover}"/></Trigger>
+              <Trigger Property="Tag" Value="on"><Setter TargetName="b" Property="Background" Value="{StaticResource PressedFill}"/></Trigger>
+              <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Ink}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Application.Resources>
+</Application>

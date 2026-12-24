@@ -1,0 +1,115 @@
+// Plain console checks. The end-to-end part plugs in simulated PS4 and Xbox pads as the
+// "real" controller, runs the engine, and reads the result back the way a game would (XInput).
+using System.Runtime.InteropServices;
+using ConfigPad;
+using Nefarius.ViGEm.Client;
+using Nefarius.ViGEm.Client.Targets.DualShock4;
+using Nefarius.ViGEm.Client.Targets.Xbox360;
+
+if (args.Contains("list"))
+{
+    using var e = new Engine();
+    Thread.Sleep(2000);
+    foreach (var x in e.Pads) Console.WriteLine($"{x}{(x == e.Current ? "  (in use)" : "")}");
+    var i = e.Input;
+    Console.WriteLine($"resting: LX {i.LX:0.000} LY {i.LY:0.000} RX {i.RX:0.000} RY {i.RY:0.000}, pressed: {string.Join(" ", Enumerable.Range(1, 17).Where(n => i[(Ctl)n] > 0).Select(n => (Ctl)n))}");
+    Console.WriteLine($"{e.Pads.Count} found, error: {e.Error ?? "none"}");
+    return 0;
+}
+
+int failed = 0;
+void Check(string what, bool ok) { Console.WriteLine($"{(ok ? "ok  " : "FAIL")} {what}"); if (!ok) failed++; }
+PadState S(Action<PadState> f) { var s = new PadState(); f(s); return s; }
+bool Near(float a, float b) => MathF.Abs(a - b) < 0.02f;
+
+var p = new Profile();
+var full = S(s => { s[Ctl.A] = 1; s[Ctl.LT] = .4f; s.LX = -.3f; s.RY = .7f; });
+Check("untouched profile passes everything through", Mapper.Apply(p, full).Same(full));
+
+p[Ctl.A] = Ctl.Y; p[Ctl.Y] = Ctl.A; p[Ctl.B] = Ctl.Off; p[Ctl.X] = Ctl.RT; p[Ctl.RT] = Ctl.LB; p[Ctl.Up] = Ctl.LsUp; p[Ctl.Right] = Ctl.LsRight;
+var o = Mapper.Apply(p, S(s => s[Ctl.A] = 1)); Check("A sends Y only", o[Ctl.Y] == 1 && o[Ctl.A] == 0);
+o = Mapper.Apply(p, S(s => s[Ctl.B] = 1)); Check("disabled B sends nothing", o.Same(new PadState()));
+o = Mapper.Apply(p, S(s => s[Ctl.X] = 1)); Check("button to trigger is a full pull", o[Ctl.RT] == 1 && o[Ctl.X] == 0);
+o = Mapper.Apply(p, S(s => s[Ctl.RT] = .1f)); Check("slight trigger pull does not press LB", o[Ctl.LB] == 0);
+o = Mapper.Apply(p, S(s => s[Ctl.RT] = .5f)); Check("trigger pull presses LB", o[Ctl.LB] == 1 && o[Ctl.RT] == 0);
+o = Mapper.Apply(p, S(s => { s[Ctl.Up] = 1; s[Ctl.Right] = 1; })); Check("D-pad moves left stick", o.LY == 1 && o.LX == 1 && o[Ctl.Up] == 0);
+p[Ctl.A] = Ctl.A; Check("mapping back to itself clears the change", !p.Buttons.ContainsKey(Ctl.A));
+
+p = new Profile(); p.LeftStick.To = StickTo.DPad;
+o = Mapper.Apply(p, S(s => s.LY = .9f)); Check("stick up is D-pad up only", o[Ctl.Up] == 1 && o[Ctl.Left] + o[Ctl.Right] + o[Ctl.Down] == 0 && o.LY == 0);
+o = Mapper.Apply(p, S(s => { s.LY = -.6f; s.LX = -.6f; })); Check("stick diagonal is two directions", o[Ctl.Down] == 1 && o[Ctl.Left] == 1);
+o = Mapper.Apply(p, S(s => s.LY = .3f)); Check("small stick push does nothing", o.Same(new PadState()));
+p = new Profile(); p.RightStick.To = StickTo.Off; p.LeftStick.DeadZone = .2; p.LeftStick.InvertY = true;
+o = Mapper.Apply(p, S(s => { s.RX = 1; s.LY = 1; })); Check("disabled stick, inverted stick", o.RX == 0 && Near(o.LY, -1));
+o = Mapper.Apply(p, S(s => s.LX = .19f)); Check("dead zone ignores drift", o.LX == 0);
+o = Mapper.Apply(p, S(s => s.LX = .6f)); Check("dead zone rescales", Near(o.LX, .5f));
+
+var file = Path.Combine(Path.GetTempPath(), $"configpad-{Guid.NewGuid():N}.json");
+var st = Store.Load(file); st.Current[Ctl.A] = Ctl.Y; st.Current.LeftStick.To = StickTo.DPad; st.Save(file);
+var back = Store.Load(file); Check("mappings survive save and load", back.Current[Ctl.A] == Ctl.Y && back.Current.LeftStick.To == StickTo.DPad);
+File.WriteAllText(file, "{nope"); Check("damaged file starts fresh and keeps a copy", Store.Load(file).Profiles.Count == 1 && File.Exists(file + ".broken"));
+File.Delete(file); File.Delete(file + ".broken");
+
+bool WaitFor(Func<bool> f, int ms = 8000) { for (int t = 0; t < ms; t += 20) { if (f()) return true; Thread.Sleep(20); } return f(); }
+XI.Pad? Game(int slot) => XI.XInputGetState(slot, out var x) == 0 ? x.Pad : null;
+HashSet<int> Slots() => [.. Enumerable.Range(0, 4).Where(i => Game(i) != null)];
+
+using var client = new ViGEmClient();
+foreach (var kind in new[] { "PS4", "Xbox" })
+{
+    Console.WriteLine($"-- simulated {kind} pad");
+    using var engine = new Engine();
+    Thread.Sleep(1200);
+    var already = engine.Pads.Select(x => x.Id).ToHashSet();
+    var ds = kind == "PS4" ? client.CreateDualShock4Controller() : null;
+    var xb = kind == "Xbox" ? client.CreateXbox360Controller() : null;
+    if (ds != null) ds.Connect(); else xb!.Connect();
+    void Press(bool d) { if (ds != null) ds.SetButtonState(DualShock4Button.Cross, d); else xb!.SetButtonState(Xbox360Button.A, d); }
+    void PushUp(bool d) { if (ds != null) ds.SetAxisValue(DualShock4Axis.LeftThumbY, d ? (byte)0 : (byte)128); else xb!.SetAxisValue(Xbox360Axis.LeftThumbY, d ? short.MaxValue : (short)0); }
+
+    bool seen = WaitFor(() => engine.Pads.Any(x => !already.Contains(x.Id)));
+    Check("pad is detected", seen);
+    if (!seen) continue;
+    var info = engine.Pads.First(x => !already.Contains(x.Id));
+    Console.WriteLine("     " + info);
+    engine.Use(info.Id);
+    Check("pad opens", WaitFor(() => engine.Current?.Id == info.Id));
+    Check("brand recognised", info.PlayStation == (kind == "PS4"));
+
+    var map = new Profile(); map[Ctl.A] = Ctl.Y; map.LeftStick.To = StickTo.DPad;
+    engine.Profile = map;
+    var before = Slots();
+    engine.On = true;
+    Check("virtual pad appears to games", WaitFor(() => Slots().Except(before).Any()));
+    Console.WriteLine("     error: " + (engine.Error ?? "none"));
+    int slot = Slots().Except(before).FirstOrDefault(-1);
+    Thread.Sleep(1500);
+    Check("engine ignores its own virtual pad", engine.Pads.Count == already.Count + 1);
+
+    Press(true); Check("A reaches the game as Y", WaitFor(() => Game(slot)?.Buttons == 0x8000, 2000));
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    Press(false); while (Game(slot)?.Buttons != 0 && sw.ElapsedMilliseconds < 2000) { }
+    Check($"release arrives ({sw.Elapsed.TotalMilliseconds:0.0} ms)", sw.ElapsedMilliseconds < 100);
+    PushUp(true); Check("stick reaches the game as D-pad up", WaitFor(() => Game(slot) is { Buttons: 1, LY: 0 }, 2000)); PushUp(false);
+
+    int motors = 0;
+    if (ds != null) ds.FeedbackReceived += (_, e) => motors = e.LargeMotor; else xb!.FeedbackReceived += (_, e) => motors = e.LargeMotor;
+    var vib = new XI.Vib { L = 40000 }; XI.XInputSetState(slot, ref vib);
+    Check("vibration is passed back to the pad", WaitFor(() => motors > 100, 2000));
+
+    if (ds != null) ds.Disconnect(); else xb!.Disconnect();
+    Check("unplugging is noticed", WaitFor(() => engine.Pads.Count == already.Count));
+    engine.On = false;
+    Check("turning off removes the virtual pad", WaitFor(() => Game(slot) == null));
+}
+Console.WriteLine(failed == 0 ? "All passed" : $"{failed} failed");
+return failed;
+
+static class XI
+{
+    [StructLayout(LayoutKind.Sequential)] public struct Pad { public ushort Buttons; public byte LT, RT; public short LX, LY, RX, RY; }
+    [StructLayout(LayoutKind.Sequential)] public struct State { public uint Packet; public Pad Pad; }
+    [StructLayout(LayoutKind.Sequential)] public struct Vib { public ushort L, R; }
+    [DllImport("xinput1_4.dll")] public static extern int XInputGetState(int i, out State s);
+    [DllImport("xinput1_4.dll")] public static extern int XInputSetState(int i, ref Vib v);
+}
