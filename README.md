@@ -46,3 +46,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 This makes `dist\ConfigPad.exe` and `ConfigPad-Setup.msi`.
 
 `dotnet run --project tests` runs the tests. They need ViGEmBus, because they create simulated pads.
+
+## Release
+
+Set the new version in `src/ConfigPad.csproj` and `setup/Package.wxs`, run the tests, then push a matching tag such as `v1.1.0`. GitHub builds the setup file and publishes it under Releases.

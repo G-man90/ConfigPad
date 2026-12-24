@@ -1,0 +1,41 @@
+# Pushing a tag such as v1.1.0 builds ConfigPad-Setup.msi and publishes it under Releases.
+# The tests aren't run here: they need the ViGEmBus driver. Run them before tagging.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Check the tag matches the version in both files
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $app = ([xml](Get-Content src/ConfigPad.csproj -Raw)).Project.PropertyGroup.Version
+          $setup = ([xml](Get-Content setup/Package.wxs -Raw)).Wix.Package.Version
+          if ($app -ne $version -or $setup -ne $version) { throw "Tag $version, app $app, setup $setup" }
+      - name: Build
+        shell: pwsh
+        run: ./build.ps1
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @'
+          Download **ConfigPad-Setup.msi** below and run it. You need 64-bit Windows.
+
+          - Install the free [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases) so ConfigPad can send your layout to games.
+          - Install the free [HidHide driver](https://github.com/nefarius/HidHide/releases/latest) too if a game still reacts to your real controller.
+          - The setup file isn't signed, so Windows may warn that the publisher is unknown.
+          '@
+          gh release create $env:GITHUB_REF_NAME ConfigPad-Setup.msi --verify-tag --title "ConfigPad $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes $notes
+          if ($LASTEXITCODE) { exit 1 }
