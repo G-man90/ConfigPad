@@ -7,9 +7,10 @@ using static SDL.SDL3;
 
 namespace ConfigPad;
 
-public sealed record PadInfo(uint Id, string Name, bool PlayStation, bool Guessed);
+/// <param name="Key">Names the same pad again after a restart or replug. <see cref="Id"/> doesn't.</param>
+public sealed record PadInfo(uint Id, string Name, bool PlayStation, bool Guessed, string Key);
 
-/// <summary>Reads the real pad and drives the virtual Xbox pad. SDL and ViGEm are touched only
+/// <summary>Reads the real pads and drives a virtual Xbox pad for each one in use. SDL and ViGEm are touched only
 /// from the engine's own thread; the UI talks to it through the volatile members below.</summary>
 public sealed unsafe class Engine : IDisposable
 {
@@ -18,16 +19,22 @@ public sealed unsafe class Engine : IDisposable
     const ushort VirtualVid = 0x045E, VirtualPid = 0x028F;
 
     volatile Profile _profile = new();
+    volatile Dictionary<string, Profile> _layouts = [];
     volatile PadState _input = new(), _output = new();
     volatile PadInfo[] _pads = [];
     volatile PadInfo? _current;
     volatile bool _wantOn, _isOn, _quit;
     volatile string? _error;
     volatile uint _wanted;
-    volatile int _rumble;
+    volatile Hiding _hiding;
+    readonly Hider? _hider;
     readonly Thread _thread;
 
+    /// <summary>For pads that <see cref="SetLayouts"/> doesn't name.</summary>
     public Profile Profile { set => _profile = value.Clone(); }
+    /// <summary>Layouts by pad key.</summary>
+    public void SetLayouts(IEnumerable<KeyValuePair<string, Profile>> byKey) =>
+        _layouts = byKey.ToDictionary(x => x.Key, x => x.Value.Clone());
     public PadState Input => _input;
     public PadState Output => _output;
     public IReadOnlyList<PadInfo> Pads => _pads;
@@ -36,10 +43,14 @@ public sealed unsafe class Engine : IDisposable
     public string? Error => _error;
     public bool DriverMissing => _error != null && _driverMissing;
     volatile bool _driverMissing;
+    /// <summary>Whether games are kept from reading the real pads.</summary>
+    public Hiding Hiding => _hiding;
+    public string? HidingError => _hider?.Error;
     public void Use(uint id) => _wanted = id;
 
-    public Engine()
+    public Engine(Hider? hider = null)
     {
+        _hider = hider;
         _thread = new Thread(Run) { IsBackground = true, Name = "Pad engine", Priority = ThreadPriority.AboveNormal };
         _thread.Start();
     }
@@ -52,15 +63,30 @@ public sealed unsafe class Engine : IDisposable
 
     // Every pad stays open so that pressing a button on any of them can select it.
     readonly Dictionary<uint, nint> _open = [];
-    SDL_Gamepad* _pad;
     bool _currentUsed;
     ViGEmClient? _client;
-    IXbox360Controller? _virtual;
+
+    /// <summary>One virtual pad and the real pad feeding it.</summary>
+    sealed class Slot(IXbox360Controller pad, string key)
+    {
+        public readonly IXbox360Controller Pad = pad;
+        public string Key = key;
+        public PadState Sent = new();
+        public volatile int Rumble;
+        public int LastRumble;
+        public long NextRumble;
+    }
+    const int MaxSlots = 4;
+    readonly List<Slot> _slots = [];
+    /// <summary>Pads that had a button pressed. Drift doesn't count, and an empty adapter port never gets here.</summary>
+    readonly HashSet<string> _used = [];
+    readonly HashSet<string> _hide = [];
 
     void Run()
     {
         try
         {
+            _hider?.Release(); // left over if the last run crashed
             SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
             SDL_SetHint("SDL_JOYSTICK_THREAD", "1");
             SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
@@ -82,8 +108,7 @@ public sealed unsafe class Engine : IDisposable
 
     void Loop()
     {
-        long nextScan = 0, nextRumble = 0;
-        int lastRumble = 0;
+        long nextScan = 0, nextHide = 0;
         while (!_quit)
         {
             SDL_PumpEvents();
@@ -91,36 +116,82 @@ public sealed unsafe class Engine : IDisposable
             SDL_UpdateGamepads();
 
             long now = Environment.TickCount64;
-            if (now >= nextScan || (_pad != null && !SDL_GamepadConnected(_pad)))
+            if (now >= nextScan || _open.Values.Any(g => !SDL_GamepadConnected((SDL_Gamepad*)g)))
             {
                 Scan();
                 nextScan = now + 500;
             }
 
-            if (_wantOn && _virtual == null) TurnOn();
-            else if (!_wantOn && _virtual != null) TurnOff();
-
-            var input = _pad == null ? new PadState() : Read(_pad);
-            FollowFirstPress(input);
-            var output = Mapper.Apply(_profile, input);
-            _input = input;
-            if (_virtual != null && !output.Same(_output)) Submit(output);
-            _output = output;
-
-            int rumble = _rumble;
-            if (_pad != null && (rumble != lastRumble || (rumble != 0 && now >= nextRumble)))
+            var states = new Dictionary<string, PadState>();
+            foreach (var p in _pads)
             {
-                SDL_RumbleGamepad(_pad, (ushort)((rumble >> 8) * 257), (ushort)((rumble & 255) * 257), 3000);
-                lastRumble = rumble;
-                nextRumble = now + 2000;
+                if (!_open.TryGetValue(p.Id, out var g)) continue;
+                var s = states[p.Key] = Read((SDL_Gamepad*)g);
+                if (Pressed(s)) _used.Add(p.Key);
             }
-            SDL_Delay(_pad == null ? 50u : 2u);
+            FollowFirstPress(states);
+
+            if (_wantOn && !_isOn) { TurnOn(); nextHide = now + 1000; }
+            else if (!_wantOn && _isOn) TurnOff();
+            else if (_isOn && now >= nextHide) { HidePads(false); nextHide = now + 1000; }
+
+            var current = _current;
+            _input = current != null && states.TryGetValue(current.Key, out var input) ? input : new PadState();
+            _output = Mapper.Apply(LayoutOf(current?.Key), _input);
+
+            if (_isOn)
+            {
+                ShareSlots();
+                foreach (var slot in _slots)
+                {
+                    var output = states.TryGetValue(slot.Key, out var real) ? Mapper.Apply(LayoutOf(slot.Key), real) : new PadState();
+                    if (!output.Same(slot.Sent)) Submit(slot, output);
+                    Vibrate(slot, slot.Rumble, now);
+                }
+            }
+            SDL_Delay(states.Count == 0 ? 50u : 2u);
         }
+    }
+
+    Profile LayoutOf(string? key) => key != null && _layouts.TryGetValue(key, out var p) ? p : _profile;
+
+    SDL_Gamepad* Real(string key) =>
+        _pads.FirstOrDefault(p => p.Key == key) is { } p && _open.TryGetValue(p.Id, out var g) ? (SDL_Gamepad*)g : null;
+
+    void Vibrate(Slot slot, int rumble, long now)
+    {
+        if (rumble == slot.LastRumble && (rumble == 0 || now < slot.NextRumble)) return;
+        var g = Real(slot.Key);
+        if (g != null) SDL_RumbleGamepad(g, (ushort)((rumble >> 8) * 257), (ushort)((rumble & 255) * 257), 3000);
+        slot.LastRumble = rumble;
+        slot.NextRumble = now + 2000;
+    }
+
+    /// <summary>Gives every pad in use its own virtual pad. A virtual pad stays when its real one is
+    /// unplugged, so the game keeps its player, and the next new pad to be used takes it over.</summary>
+    void ShareSlots()
+    {
+        if (_slots.Count == 1 && !_used.Contains(_slots[0].Key) && _current is { } c) Hand(_slots[0], c.Key);
+        foreach (var p in _pads)
+        {
+            if (!_used.Contains(p.Key) || _slots.Any(s => s.Key == p.Key)) continue;
+            var free = _slots.FirstOrDefault(s => !_used.Contains(s.Key)) ?? _slots.FirstOrDefault(s => _pads.All(x => x.Key != s.Key));
+            if (free != null) Hand(free, p.Key);
+            else if (_slots.Count < MaxSlots && !AddSlot(p.Key)) return;
+        }
+    }
+
+    void Hand(Slot slot, string key)
+    {
+        if (slot.Key == key) return;
+        Vibrate(slot, 0, 0);
+        slot.Key = key;
     }
 
     void Scan()
     {
         var found = new List<PadInfo>();
+        var hide = new List<string>();
         using (var ids = SDL_GetJoysticks())
         {
             for (int i = 0; ids != null && i < ids.Count; i++)
@@ -134,16 +205,29 @@ public sealed unsafe class Engine : IDisposable
                     guessed = true;
                 }
                 var type = SDL_GetGamepadTypeForID(id);
+                var key = DeviceId.FromPath(SDL_GetJoystickPathForID(id));
+                if (key == null)
+                {
+                    var model = (Vid: SDL_GetJoystickVendorForID(id), Pid: SDL_GetJoystickProductForID(id));
+                    var same = DeviceId.XboxPads(model.Vid, model.Pid);
+                    hide.AddRange(same);
+                    key = same.FirstOrDefault(k => found.All(p => p.Key != k)) ?? $"PAD\\VID_{model.Vid:X4}&PID_{model.Pid:X4}\\{found.Count}";
+                }
+                else hide.Add(key);
+                if (found.Any(p => p.Key == key)) key += $"\\{id}";
                 found.Add(new PadInfo((uint)id, (SDL_GetGamepadNameForID(id) ?? "Controller").Trim(),
                     type is SDL_GamepadType.SDL_GAMEPAD_TYPE_PS3 or SDL_GamepadType.SDL_GAMEPAD_TYPE_PS4
-                        or SDL_GamepadType.SDL_GAMEPAD_TYPE_PS5, guessed));
+                        or SDL_GamepadType.SDL_GAMEPAD_TYPE_PS5, guessed, key));
             }
         }
-        if (!found.SequenceEqual(_pads)) _pads = [.. found];
+        if (!found.SequenceEqual(_pads))
+        {
+            _pads = [.. found];
+            _seen = [.. hide.SelectMany(DeviceId.ToHide)];
+        }
 
         foreach (var id in _open.Keys.Where(id => found.All(p => p.Id != id)).ToList())
         {
-            if ((nint)_pad == _open[id]) _pad = null;
             SDL_CloseGamepad((SDL_Gamepad*)_open[id]);
             _open.Remove(id);
         }
@@ -159,25 +243,32 @@ public sealed unsafe class Engine : IDisposable
             ?? ready.FirstOrDefault(p => p.Id == _current?.Id) ?? ready.FirstOrDefault());
     }
 
+    string[] _seen = [];
+
+    /// <summary>Hides newly seen pads. The driver is only bothered when something changed or didn't work yet.</summary>
+    void HidePads(bool first)
+    {
+        if (_hider == null) return;
+        bool more = false;
+        foreach (var id in _seen) more |= _hide.Add(id);
+        if (first || more || _hiding != Hiding.Hidden) _hiding = _hider.Hide(_hide);
+    }
+
     void Select(PadInfo? pick)
     {
         if (pick?.Id != _current?.Id) _currentUsed = false;
-        _pad = pick == null ? null : (SDL_Gamepad*)_open[pick.Id];
         _current = pick;
     }
 
     /// <summary>Until the chosen pad is used or picked by hand, follow whichever pad gets a press.
     /// Twin-port adapters report a pad on both ports even when one is empty.</summary>
-    void FollowFirstPress(PadState input)
+    void FollowFirstPress(Dictionary<string, PadState> states)
     {
         if (_currentUsed || _wanted != 0) return;
-        if (Pressed(input)) { _currentUsed = true; return; }
-        foreach (var p in _pads)
-        {
-            if (p.Id == _current?.Id || !_open.TryGetValue(p.Id, out var g) || !Pressed(Read((SDL_Gamepad*)g))) continue;
-            Select(p);
-            return;
-        }
+        var pressed = _pads.Where(p => states.TryGetValue(p.Key, out var s) && Pressed(s)).ToList();
+        if (pressed.Count == 0) return;
+        if (pressed.All(p => p.Id != _current?.Id)) Select(pressed[0]);
+        _currentUsed = true;
     }
 
     static bool Pressed(PadState s) => s.Buttons.Any(v => v > 0.5f);
@@ -238,36 +329,52 @@ public sealed unsafe class Engine : IDisposable
 
     void TurnOn()
     {
+        try { _client = new ViGEmClient(); }
+        catch (Exception e) { Fail(e); return; }
+        // Hide first, so a game never sees a real pad and its virtual one together.
+        HidePads(true);
+        _isOn = AddSlot(_current?.Key ?? "");
+        if (!_isOn) TurnOff();
+    }
+
+    bool AddSlot(string key)
+    {
         try
         {
-            _client = new ViGEmClient();
-            var v = _client.CreateXbox360Controller(VirtualVid, VirtualPid);
+            var v = _client!.CreateXbox360Controller(VirtualVid, VirtualPid);
+            var slot = new Slot(v, key);
             v.AutoSubmitReport = false;
-            v.FeedbackReceived += (_, e) => _rumble = e.LargeMotor << 8 | e.SmallMotor;
+            v.FeedbackReceived += (_, e) => slot.Rumble = e.LargeMotor << 8 | e.SmallMotor;
             v.Connect();
-            _virtual = v;
-            _isOn = true;
-            Submit(_output);
+            _slots.Add(slot);
+            Submit(slot, slot.Sent);
+            return true;
         }
-        catch (Exception e)
-        {
-            _wantOn = false;
-            _client?.Dispose();
-            _client = null;
-            _driverMissing = e is VigemBusNotFoundException;
-            _error = _driverMissing
-                ? "The ViGEmBus driver is missing, so games cannot receive the new mapping."
-                : "Could not create the virtual pad: " + e.Message;
-        }
+        catch (Exception e) { Fail(e); return false; }
+    }
+
+    void Fail(Exception e)
+    {
+        _wantOn = false;
+        _driverMissing = e is VigemBusNotFoundException;
+        _error = _driverMissing
+            ? "The ViGEmBus driver is missing, so games cannot receive the new mapping."
+            : "Could not create the virtual pad: " + e.Message;
     }
 
     void TurnOff()
     {
-        try { _virtual?.Disconnect(); } catch { /* already gone */ }
+        foreach (var slot in _slots)
+        {
+            Vibrate(slot, 0, 0);
+            try { slot.Pad.Disconnect(); } catch { /* already gone */ }
+        }
+        _slots.Clear();
         _client?.Dispose();
-        _virtual = null;
         _client = null;
-        _rumble = 0;
+        _hider?.Release();
+        _hide.Clear();
+        _hiding = Hiding.Off;
         _isOn = false;
     }
 
@@ -280,9 +387,9 @@ public sealed unsafe class Engine : IDisposable
         (Ctl.Up, Xbox360Button.Up), (Ctl.Down, Xbox360Button.Down), (Ctl.Left, Xbox360Button.Left), (Ctl.Right, Xbox360Button.Right),
     ];
 
-    void Submit(PadState s)
+    static void Submit(Slot slot, PadState s)
     {
-        var v = _virtual!;
+        var v = slot.Pad;
         foreach (var (c, b) in Outputs) v.SetButtonState(b, s[c] > 0);
         v.SetSliderValue(Xbox360Slider.LeftTrigger, (byte)MathF.Round(s[Ctl.LT] * 255));
         v.SetSliderValue(Xbox360Slider.RightTrigger, (byte)MathF.Round(s[Ctl.RT] * 255));
@@ -291,5 +398,6 @@ public sealed unsafe class Engine : IDisposable
         v.SetAxisValue(Xbox360Axis.RightThumbX, (short)(s.RX * 32767));
         v.SetAxisValue(Xbox360Axis.RightThumbY, (short)(s.RY * 32767));
         v.SubmitReport();
+        slot.Sent = s;
     }
 }

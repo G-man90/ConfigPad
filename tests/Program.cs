@@ -56,6 +56,38 @@ var back = Store.Load(file); Check("mappings survive save and load", back.Curren
 File.WriteAllText(file, "{nope"); Check("damaged file starts fresh and keeps a copy", Store.Load(file).Profiles.Count == 1 && File.Exists(file + ".broken"));
 File.Delete(file); File.Delete(file + ".broken");
 
+Console.WriteLine("-- layouts per controller");
+PadInfo Pad(uint id, string name, string key) => new(id, name, false, false, key);
+var one = Pad(1, "Twin", @"HID\VID_0810&PID_0001&COL01\6&A&0&0000");
+var two = Pad(2, "Twin", @"HID\VID_0810&PID_0001&COL02\6&A&0&0001");
+var other = Pad(3, "Sony", @"HID\VID_054C&PID_05C4\7&B&0&0000");
+st = new Store { Profiles = [new Profile { Name = "a" }, new Profile { Name = "b" }], Selected = 1 };
+Check("the layout in use before stays in use", st.Meet([one]) && st.Pads[one.Key] == 1 && st.Profiles.Count == 2);
+Check("a known pad changes nothing", !st.Meet([one]));
+Check("a second pad gets its own layout", st.Meet([one, two]) && st.Pads[two.Key] == 2 && st.Profiles[2].Name == "Twin" && st.Pads[one.Key] == 1);
+Check("another model gets its own too", st.Meet([one, two, other]) && st.Pads[other.Key] == 3);
+var port = other with { Key = @"HID\VID_054C&PID_05C4\7&C&0&0000" };
+Check("moving a pad to another port keeps its layout", st.Meet([one, two, port]) && st.Pads[port.Key] == 3 && !st.Pads.ContainsKey(other.Key) && st.Profiles.Count == 4);
+st.Selected = 1; st.DeleteSelected();
+Check("deleting a layout keeps the other pads on theirs", st.Selected == 0 && st.Pads[one.Key] == 0 && st.Pads[two.Key] == 1 && st.Pads[port.Key] == 2);
+st.Save(file); back = Store.Load(file); File.Delete(file);
+Check("pads and their layouts survive save and load", back.Pads.Count == 3 && back.Pads[port.Key] == 2);
+
+Console.WriteLine("-- hiding the real pad");
+Check("device path becomes the Windows id", DeviceId.FromPath(@"\\?\hid#vid_0810&pid_0001&col01#6&2dd04f5b&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}") == @"HID\VID_0810&PID_0001&COL01\6&2DD04F5B&0&0000" && DeviceId.FromPath("XInput#0") == null);
+Check("lists survive the driver's format", HidHideDriver.Parse(HidHideDriver.Format(["x", "yy"])).SequenceEqual(["x", "yy"]) && HidHideDriver.Parse(HidHideDriver.Format([])).Count == 0);
+var record = file + ".hidden";
+var fake = new FakeHide { Devices = ["theirs"] };
+var hider = new Hider(fake, record, "me");
+Check("pad is hidden, ConfigPad still allowed", hider.Hide(["P1"]) == Hiding.Hidden && fake.Active && fake.Apps.SequenceEqual(["me"]) && fake.Devices.SequenceEqual(["theirs", "P1"]));
+hider.Hide(["P1", "p2"]); hider.Release();
+Check("release restores what was there", !fake.Active && fake.Devices.SequenceEqual(["theirs"]) && !File.Exists(record));
+new Hider(fake, record, "me").Hide(["P1"]); new Hider(fake, record, "me").Release();
+Check("a crash is cleaned up next time", !fake.Active && fake.Devices.SequenceEqual(["theirs"]) && !File.Exists(record));
+fake.Active = true; hider.Hide(["P1", "THEIRS"]); hider.Release();
+Check("a user's own HidHide setup is kept", fake.Active && fake.Devices.SequenceEqual(["theirs"]));
+fake.Installed = false; Check("missing driver is reported", hider.Hide(["P1"]) == Hiding.NoDriver && !File.Exists(record));
+
 bool WaitFor(Func<bool> f, int ms = 8000) { for (int t = 0; t < ms; t += 20) { if (f()) return true; Thread.Sleep(20); } return f(); }
 XI.Pad? Game(int slot) => XI.XInputGetState(slot, out var x) == 0 ? x.Pad : null;
 HashSet<int> Slots() => [.. Enumerable.Range(0, 4).Where(i => Game(i) != null)];
@@ -108,6 +140,37 @@ foreach (var kind in new[] { "PS4", "Xbox" })
     engine.On = false;
     Check("turning off removes the virtual pad", WaitFor(() => Game(slot) == null));
 }
+
+Console.WriteLine("-- two pads at once, different layouts");
+{
+    var hide = new FakeHide();
+    using var engine = new Engine(new Hider(hide, record, "me"));
+    Thread.Sleep(1200);
+    var already = engine.Pads.Select(x => x.Id).ToHashSet();
+    var ds = client.CreateDualShock4Controller(); var xb = client.CreateXbox360Controller();
+    ds.Connect(); xb.Connect();
+    Check("both are detected", WaitFor(() => engine.Pads.Count == already.Count + 2));
+    var fresh = engine.Pads.Where(x => !already.Contains(x.Id)).ToList();
+    var ps = fresh.First(x => x.PlayStation); var xp = fresh.First(x => !x.PlayStation);
+    var toY = new Profile(); toY[Ctl.A] = Ctl.Y; var toB = new Profile(); toB[Ctl.A] = Ctl.B;
+    engine.SetLayouts([new(ps.Key, toY), new(xp.Key, toB)]);
+    engine.Use(ps.Id);
+    var before = Slots();
+    engine.On = true;
+    Check("one virtual pad to start with", WaitFor(() => Slots().Except(before).Count() == 1));
+    ds.SetButtonState(DualShock4Button.Cross, true);
+    xb.SetButtonState(Xbox360Button.A, true);
+    bool Sent(ushort b) => Slots().Except(before).Any(i => Game(i)?.Buttons == b);
+    Check("each reaches the game through its own pad and layout", WaitFor(() => Sent(0x8000) && Sent(0x2000)));
+    Check("exactly two virtual pads", Slots().Except(before).Count() == 2);
+    Check("real pads are hidden", engine.Hiding == Hiding.Hidden && hide.Devices.Count >= 2);
+    Console.WriteLine("     " + string.Join("\n     ", hide.Devices));
+    ds.SetButtonState(DualShock4Button.Cross, false);
+    Check("letting go of one leaves the other held", WaitFor(() => !Sent(0x8000) && Sent(0x2000)));
+    engine.On = false;
+    Check("turning off removes both and shows the real pads", WaitFor(() => !Slots().Except(before).Any() && hide.Devices.Count == 0 && !hide.Active));
+    ds.Disconnect(); xb.Disconnect();
+}
 Console.WriteLine(failed == 0 ? "All passed" : $"{failed} failed");
 return failed;
 
@@ -118,4 +181,14 @@ static class XI
     [StructLayout(LayoutKind.Sequential)] public struct Vib { public ushort L, R; }
     [DllImport("xinput1_4.dll")] public static extern int XInputGetState(int i, out State s);
     [DllImport("xinput1_4.dll")] public static extern int XInputSetState(int i, ref Vib v);
+}
+
+sealed class FakeHide : IHideDriver, IHideSession
+{
+    public bool Installed = true;
+    public List<string> Apps { get; set; } = [];
+    public List<string> Devices { get; set; } = [];
+    public bool Active { get; set; }
+    public bool AppsAreBlocked => false;
+    public bool Try(Action<IHideSession> work) { if (Installed) work(this); return Installed; }
 }

@@ -3,3 +3,4 @@ obj/
 dist/
 *.msi
 mappings.json
+hidden.json

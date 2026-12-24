@@ -10,7 +10,7 @@
     <NoWarn>$(NoWarn);NU1701</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../src/Mapping.cs;../src/Engine.cs;../src/Store.cs" />
+    <Compile Include="../src/Mapping.cs;../src/Engine.cs;../src/HidHide.cs;../src/Store.cs" />
     <PackageReference Include="Nefarius.ViGEm.Client" Version="1.21.256" />
     <PackageReference Include="ppy.SDL3-CS" Version="2026.1217.0" />
   </ItemGroup>

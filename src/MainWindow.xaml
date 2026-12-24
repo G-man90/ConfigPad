@@ -9,14 +9,15 @@
         <ComboBox x:Name="PadBox" Width="210" AutomationProperties.Name="Controller"/>
       </StackPanel>
       <StackPanel Margin="0,0,6,0">
-        <TextBlock Text="Layout" Foreground="{StaticResource Muted}" FontSize="12" Margin="1,0,0,3"/>
-        <ComboBox x:Name="LayoutBox" Width="190" AutomationProperties.Name="Layout"/>
+        <TextBlock Text="Layout for this controller" Foreground="{StaticResource Muted}" FontSize="12" Margin="1,0,0,3"/>
+        <ComboBox x:Name="LayoutBox" Width="190" AutomationProperties.Name="Layout for this controller"/>
       </StackPanel>
       <Button x:Name="SaveAs" Content="Save as new" Style="{StaticResource Choice}" VerticalAlignment="Bottom" Margin="0,0,6,0"/>
       <Button x:Name="Rename" Content="Rename" Style="{StaticResource Choice}" VerticalAlignment="Bottom" Margin="0,0,6,0"/>
       <Button x:Name="Delete" Content="Delete" Style="{StaticResource Choice}" VerticalAlignment="Bottom" Margin="0"/>
       <ToggleButton x:Name="Power" DockPanel.Dock="Right" Style="{StaticResource Power}" VerticalAlignment="Bottom" AutomationProperties.Name="Remapping"/>
     </DockPanel>
+    <TextBlock x:Name="Shared" DockPanel.Dock="Top" Visibility="Collapsed" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="21,-4,20,12"/>
 
     <Grid Margin="20,0,20,20">
       <Grid.ColumnDefinitions>
@@ -42,7 +43,7 @@
         </StackPanel>
         <StackPanel DockPanel.Dock="Bottom" HorizontalAlignment="Center">
           <TextBlock x:Name="Status" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="520" LineHeight="20"/>
-          <Button x:Name="Help" Content="Game reacting to both pads?" Style="{StaticResource Choice}" HorizontalAlignment="Center" Margin="0,10,0,0"/>
+          <Button x:Name="Help" Content="Get HidHide" Style="{StaticResource Choice}" HorizontalAlignment="Center" Margin="0,10,0,0"/>
         </StackPanel>
         <l:PadView x:Name="Pad" Margin="0,8,0,14"/>
       </DockPanel>

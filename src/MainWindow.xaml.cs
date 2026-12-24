@@ -10,7 +10,7 @@ namespace ConfigPad;
 
 public partial class MainWindow : Window
 {
-    readonly Engine _engine = new();
+    readonly Engine _engine;
     readonly string _file = Store.DefaultPath;
     readonly Store _store;
     readonly DispatcherTimer _tick = new(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
@@ -30,6 +30,7 @@ public partial class MainWindow : Window
         if (args is ["--shot", ..]) _file = Path.GetFullPath(args[1]);
 #endif
         _store = Store.Load(_file);
+        _engine = new(new Hider(new HidHideDriver(), Path.Combine(Path.GetDirectoryName(_file)!, "hidden.json"), HidHideDriver.AppPath));
         _ps = _store.PlayStationLook ?? false;
         InitializeComponent();
 
@@ -41,14 +42,14 @@ public partial class MainWindow : Window
         LayoutBox.SelectionChanged += (_, _) =>
         {
             if (_filling || LayoutBox.SelectedIndex < 0) return;
-            _store.Selected = LayoutBox.SelectedIndex;
+            UseLayout(LayoutBox.SelectedIndex);
             Edited();
         };
         SaveAs.Click += (_, _) =>
         {
             if (Ask("Save as new layout", "Label for this layout", "Save", "") is not { } name) return;
             _store.Profiles.Add(P.Clone(name));
-            _store.Selected = _store.Profiles.Count - 1;
+            UseLayout(_store.Profiles.Count - 1);
             FillLayouts();
             Edited();
         };
@@ -63,8 +64,7 @@ public partial class MainWindow : Window
         {
             if (MessageBox.Show(this, $"Delete the layout \"{P.Name}\"? This can't be undone.", "Delete layout",
                 MessageBoxButton.OKCancel, MessageBoxImage.None, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
-            _store.Profiles.RemoveAt(_store.Selected);
-            _store.Selected = Math.Max(0, _store.Selected - 1);
+            _store.DeleteSelected();
             FillLayouts();
             Edited();
         };
@@ -79,17 +79,15 @@ public partial class MainWindow : Window
         PsLook.Click += (_, _) => SetLook(true);
         Power.Checked += (_, _) => Switch(true);
         Power.Unchecked += (_, _) => Switch(false);
-        Help.Click += (_, _) =>
-        {
-            if (_engine.DriverMissing) Open("https://github.com/nefarius/ViGEmBus/releases");
-            else ShowHelp();
-        };
+        Help.Click += (_, _) => Open(_engine.DriverMissing
+            ? "https://github.com/nefarius/ViGEmBus/releases/latest"
+            : "https://github.com/nefarius/HidHide/releases/latest");
 
         _tick.Tick += (_, _) => Tick();
         _save.Tick += (_, _) => { _save.Stop(); Save(); };
         Closed += (_, _) => { _tick.Stop(); _save.Stop(); Save(); _engine.Dispose(); };
 
-        _engine.Profile = P;
+        Push();
         FillLayouts();
         Refresh();
         _tick.Start();
@@ -102,12 +100,42 @@ public partial class MainWindow : Window
 
     void Pick(Part p) { _selected = p; Refresh(); }
 
-    void Edited()
+    /// <summary>Picks a layout for the controller on screen; other controllers keep theirs.</summary>
+    void UseLayout(int index)
+    {
+        _store.Selected = index;
+        if (_pad != null) _store.Pads[_pad.Key] = index;
+    }
+
+    void Push()
     {
         _engine.Profile = P;
-        _save.Stop();
-        _save.Start();
+        _engine.SetLayouts(_store.Pads.Select(x => KeyValuePair.Create(x.Key, _store.Profiles[x.Value])));
+    }
+
+    void Edited()
+    {
+        Push();
+        SaveSoon();
+        ShowShared();
         Refresh();
+    }
+
+    void SaveSoon() { _save.Stop(); _save.Start(); }
+
+    /// <summary>Two controllers on one layout change together, which is a surprise unless said.</summary>
+    void ShowShared()
+    {
+        var others = _pad == null || _pads == null ? []
+            : _pads.Where(p => p.Id != _pad.Id && _store.Pads.TryGetValue(p.Key, out var i) && i == _store.Selected).Select(Label).ToList();
+        Shared.Text = others.Count == 0 ? "" : $"{string.Join(" and ", others)} also uses this layout. Choose Save as new to change only this controller.";
+        Shared.Visibility = others.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    string Label(PadInfo p)
+    {
+        var twins = _pads!.Where(x => x.Name == p.Name).ToList();
+        return twins.Count > 1 ? $"{p.Name} {twins.IndexOf(p) + 1}" : p.Name;
     }
 
     void Save()
@@ -140,8 +168,14 @@ public partial class MainWindow : Window
         {
             _pads = _engine.Pads;
             _pad = _engine.Current;
+            if (_store.Meet(_pads)) SaveSoon();
+            if (_pad != null && _store.Pads.TryGetValue(_pad.Key, out var layout)) _store.Selected = layout;
+            if (_store.PlayStationLook == null && _pad != null) _ps = _pad.PlayStation;
             FillPads();
-            if (_store.PlayStationLook == null && _pad != null && _pad.PlayStation != _ps) { _ps = _pad.PlayStation; Refresh(); }
+            FillLayouts();
+            Push();
+            ShowShared();
+            Refresh();
         }
 
         foreach (ListBoxItem row in List.Items)
@@ -162,13 +196,18 @@ public partial class MainWindow : Window
             (null, _) => "No controller found. Plug one in or pair it over Bluetooth. You can edit the layout while you wait.",
             ({ Guessed: true }, false) => "This pad's buttons are a best guess. Press each one and check that the right control lights up.",
             (_, false) => "Click a control to change it. Pressing your pad only lights it up here. Turn remapping on when you want games to use this layout.",
-            _ => "Games now get this layout through a virtual Xbox pad. Changes apply right away. Keep ConfigPad open while you play.",
+            _ => _engine.Hiding switch
+            {
+                Hiding.Hidden => "Games now see only the virtual Xbox pad with this layout. If a game was already open, restart it. Keep ConfigPad open while you play.",
+                Hiding.Failed => "Remapping is on, but your real pad could not be hidden, so games may still read it. " + _engine.HidingError,
+                _ => "Remapping is on, but games can still read your real pad too, so a disabled stick or a changed button can leak through. HidHide is a free driver that stops this. Install it, then restart the game.",
+            },
         };
         if (Status.Text != status) Status.Text = status;
-        var needsDriver = _engine.DriverMissing;
-        var helpText = needsDriver ? "Get the ViGEmBus driver" : "Game reacting to both pads?";
+        var needsVirtualPad = _engine.DriverMissing;
+        var helpText = needsVirtualPad ? "Get the ViGEmBus driver" : "Get HidHide";
         if (!helpText.Equals(Help.Content)) Help.Content = helpText;
-        var help = _engine.On || needsDriver ? Visibility.Visible : Visibility.Hidden;
+        var help = needsVirtualPad || _engine.On && _pad != null && _engine.Hiding == Hiding.NoDriver ? Visibility.Visible : Visibility.Hidden;
         if (Help.Visibility != help) Help.Visibility = help;
     }
 
@@ -180,8 +219,7 @@ public partial class MainWindow : Window
         PadBox.Items.Clear();
         foreach (var p in _pads!)
         {
-            var twins = _pads.Where(x => x.Name == p.Name).ToList();
-            PadBox.Items.Add(new ComboBoxItem { Tag = p.Id, Content = twins.Count > 1 ? $"{p.Name} {twins.IndexOf(p) + 1}" : p.Name });
+            PadBox.Items.Add(new ComboBoxItem { Tag = p.Id, Content = Label(p) });
             if (p.Id == _pad?.Id) PadBox.SelectedIndex = PadBox.Items.Count - 1;
         }
         if (PadBox.Items.Count == 0) { PadBox.Items.Add("No controller found"); PadBox.SelectedIndex = 0; }
@@ -335,9 +373,8 @@ public partial class MainWindow : Window
             set(e.NewValue);
             number.Text = $"{e.NewValue:P0}";
             // Rebuilding the editor here would drop the drag, so apply without a full refresh.
-            _engine.Profile = P;
-            _save.Stop();
-            _save.Start();
+            Push();
+            SaveSoon();
         };
         slider.LostMouseCapture += (_, _) => Dispatcher.BeginInvoke(Refresh);
         Editor.Children.Add(new DockPanel { Children = { number, slider } });
@@ -381,19 +418,6 @@ public partial class MainWindow : Window
         ok.Click += (_, _) => d.DialogResult = true;
         d.Loaded += (_, _) => { box.Focus(); box.SelectAll(); };
         return d.ShowDialog() == true ? box.Text.Trim() : null;
-    }
-
-    void ShowHelp()
-    {
-        var body = new StackPanel { Margin = new(20) };
-        foreach (var s in new[]
-        {
-            "Windows still shows games your real pad next to the virtual one. Some games listen to both, so a press can count twice or a disabled button can still work.",
-            "First try picking the \"Xbox 360\" controller in the game's own controller settings, or turning off Steam Input for that game.",
-            "If that doesn't fix it, HidHide is a free driver from the makers of the virtual pad that hides your real pad from games. After installing it, open HidHide Configuration Client, add ConfigPad.exe under Applications, tick your pad under Devices, and turn on device hiding.",
-        }) body.Children.Add(Para(s));
-        body.Children.Add(Choice("Open the HidHide download page", false, () => Open("https://github.com/nefarius/HidHide/releases"), new(0, 6, 0, 0)));
-        Dialog("Game reacting to both pads", body).ShowDialog();
     }
 
     static void Open(string url) => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
