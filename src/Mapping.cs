@@ -86,6 +86,19 @@ public static class Mapper
         return o;
     }
 
+    /// <summary>The pad as the window should draw it: a disabled stick, or one inside its
+    /// dead zone, rests in the middle. Buttons always show.</summary>
+    public static PadState Shown(Profile p, PadState src)
+    {
+        var o = new PadState();
+        for (var c = Ctl.A; c <= Ctl.Right; c++) o[c] = src[c];
+        if (Moves(p.LeftStick, src.LX, src.LY)) (o.LX, o.LY) = (src.LX, src.LY);
+        if (Moves(p.RightStick, src.RX, src.RY)) (o.RX, o.RY) = (src.RX, src.RY);
+        return o;
+    }
+
+    static bool Moves(StickMap m, float x, float y) => m.To != StickTo.Off && MathF.Sqrt(x * x + y * y) >= m.DeadZone;
+
     static void Send(PadState o, Ctl to, float v)
     {
         switch (to)

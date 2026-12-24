@@ -16,7 +16,6 @@ public partial class MainWindow : Window
     readonly DispatcherTimer _tick = new(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
     readonly DispatcherTimer _save = new() { Interval = TimeSpan.FromMilliseconds(400) };
     Part _selected = new(Ctl.A);
-    PadState _last = new();
     IReadOnlyList<PadInfo>? _pads;
     PadInfo? _pad;
     bool _ps, _filling;
@@ -134,7 +133,7 @@ public partial class MainWindow : Window
 
     void Tick()
     {
-        var input = _engine.Input;
+        var input = Mapper.Shown(P, _engine.Input);
         Pad.Live(input);
 
         if (!ReferenceEquals(_pads, _engine.Pads) || _pad != _engine.Current)
@@ -150,11 +149,6 @@ public partial class MainWindow : Window
             var on = ((Part)row.DataContext).IsPressed(input) ? "on" : null;
             if (!Equals(row.Tag, on)) row.Tag = on;
         }
-        // Pressing something on the pad selects it, but only while this window is in front.
-        if (IsActive)
-            foreach (var part in Part.All)
-                if (part.IsPressed(input) && !part.IsPressed(_last) && part != _selected && !Editor.IsMouseCaptureWithin) { Pick(part); break; }
-        _last = input;
 
         // Creating the virtual pad takes a moment; don't flick the switch back meanwhile.
         if (_engine.Error != null || Environment.TickCount64 > _switchedAt + 2000)
@@ -167,7 +161,7 @@ public partial class MainWindow : Window
         {
             (null, _) => "No controller found. Plug one in or pair it over Bluetooth. You can edit the layout while you wait.",
             ({ Guessed: true }, false) => "This pad's buttons are a best guess. Press each one and check that the right control lights up.",
-            (_, false) => "Press anything on your pad to see it light up here. Turn remapping on when you want games to use this layout.",
+            (_, false) => "Click a control to change it. Pressing your pad only lights it up here. Turn remapping on when you want games to use this layout.",
             _ => "Games now get this layout through a virtual Xbox pad. Changes apply right away. Keep ConfigPad open while you play.",
         };
         if (Status.Text != status) Status.Text = status;

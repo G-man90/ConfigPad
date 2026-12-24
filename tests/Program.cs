@@ -44,6 +44,12 @@ o = Mapper.Apply(p, S(s => { s.RX = 1; s.LY = 1; })); Check("disabled stick, inv
 o = Mapper.Apply(p, S(s => s.LX = .19f)); Check("dead zone ignores drift", o.LX == 0);
 o = Mapper.Apply(p, S(s => s.LX = .6f)); Check("dead zone rescales", Near(o.LX, .5f));
 
+var shaky = S(s => { s.LX = .9f; s.LY = -.4f; s.RX = .1f; s[Ctl.B] = 1; s[Ctl.A] = 1; });
+p = new Profile(); Check("normal pad is drawn as it moves", Mapper.Shown(p, shaky).Same(shaky));
+p.LeftStick.To = StickTo.Off; p.RightStick.DeadZone = .2; p[Ctl.B] = Ctl.Off; o = Mapper.Shown(p, shaky);
+Check("disabled stick is drawn still, disabled button still shows", o.LX == 0 && o.LY == 0 && o[Ctl.B] == 1 && o[Ctl.A] == 1);
+Check("drift inside the dead zone is drawn still", o.RX == 0);
+
 var file = Path.Combine(Path.GetTempPath(), $"configpad-{Guid.NewGuid():N}.json");
 var st = Store.Load(file); st.Current[Ctl.A] = Ctl.Y; st.Current.LeftStick.To = StickTo.DPad; st.Save(file);
 var back = Store.Load(file); Check("mappings survive save and load", back.Current[Ctl.A] == Ctl.Y && back.Current.LeftStick.To == StickTo.DPad);
